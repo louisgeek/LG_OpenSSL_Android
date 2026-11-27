@@ -147,6 +147,34 @@ host_for() {
   esac
 }
 
+# 打印单个 so 的 16K 页对齐状态：读 ELF PT_LOAD 段的 Align 列（llvm-readelf -lW）。
+# 64 位 ABI 要求所有 LOAD 段 Align >= 0x4000（Android 15+ 16KB 页要求）；
+# 32 位设备均为 4K 页，Align >= 0x1000 即可，无需 16K。
+print_page_alignment() {
+  local ARCH="$1" SO="$2"
+  local EXPECT="0x1000" LABEL="4K"
+  if [[ "$ARCH" == arm64-v8a || "$ARCH" == x86_64 ]]; then
+    EXPECT="0x4000"
+    LABEL="16K"
+  fi
+  local NAME ALIGNS A SHOWN="" ALL_OK=1
+  NAME="$(basename "$SO")"
+  ALIGNS=$("$TOOLCHAIN/llvm-readelf" -lW "$SO" 2>/dev/null | awk '$1=="LOAD"{print $NF}' || true)
+  if [[ -z "$ALIGNS" ]]; then
+    echo "  $NAME  16K对齐检查：无法读取程序头，跳过"
+    return
+  fi
+  while read -r A; do
+    SHOWN+="$A "
+    (( A < EXPECT )) && ALL_OK=0
+  done <<< "$ALIGNS"
+  if (( ALL_OK )); then
+    echo "  $NAME  LOAD Align= ${SHOWN% } → ${LABEL}对齐 ✓"
+  else
+    echo "  $NAME  LOAD Align= ${SHOWN% } → 未达${LABEL}对齐 ✗"
+  fi
+}
+
 # --------------------------- 逐架构编译 --------------------------------------
 for ARCH in $ARCHS; do
   TARGET="$(target_for "$ARCH")"
@@ -220,6 +248,9 @@ for ARCH in $ARCHS; do
       echo "SONAME:"
       "$TOOLCHAIN/llvm-readelf" -d "$OUT/lib/libssl.so" 2>/dev/null | grep -i soname || true
       "$TOOLCHAIN/llvm-readelf" -d "$OUT/lib/libcrypto.so" 2>/dev/null | grep -i soname || true
+      echo "页对齐状态："
+      print_page_alignment "$ARCH" "$OUT/lib/libssl.so"
+      print_page_alignment "$ARCH" "$OUT/lib/libcrypto.so"
     fi
   fi
 done
